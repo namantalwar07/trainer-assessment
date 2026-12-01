@@ -39,7 +39,8 @@ from app.invoices import TEMPLATE_CSV, InvoiceError, import_csv, link_matches, l
 from app.invoices import normalise_trainer_code as TRAINER_CODE
 from app.linkfetch import NO_ACCESS, GraphAccess, LinkError, open_item, open_link
 from app.logging_setup import setup_logging
-from app.pipeline import rebuild_report, retry_job, review_for
+from app.pipeline import cancel_job, rebuild_report, retry_job, review_for
+from app.recdate import IST
 from app.reports.excel import batch_path, regenerate_workbook
 from app.retention import delete_session
 from app.review import report_filename
@@ -53,6 +54,16 @@ from app.worker import WorkerPool
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 TEMPLATES.env.filters["hms"] = fmt_timestamp
+
+
+def _ist(value: dt.datetime) -> str:
+    """Stored times are UTC (SQLite hands them back without a zone); show them in Indian time."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.UTC)
+    return value.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
+
+
+TEMPLATES.env.filters["ist"] = _ist
 TEMPLATES.env.globals.update(STATE_COLORS=STATE_COLORS, STATE_LABELS=STATE_LABELS, CONDUCT_LABELS=CONDUCT_LABELS)
 
 
@@ -408,13 +419,39 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             audit.record(db, user, "retry", "session", s.video_id, ip=ip(request))
         return RedirectResponse("/sessions", status_code=303)
 
-    @app.post("/sessions/{sid}/delete")
-    def delete(sid: int, request: Request, csrf_token: str = Form("", alias="csrf"),
-               user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    @app.post("/sessions/stop-all")
+    def stop_all(request: Request, csrf_token: str = Form("", alias="csrf"),
+                    user: User = Depends(operator_up), db: Session = Depends(get_db)):
+        """Stop every waiting and running scan: an uploader's own recordings, or everyone's for an admin."""
+        check_csrf(request, csrf_token)
+        q = select(VideoSession).where(VideoSession.status.in_(("queued", "running")))
+        if user.role != "admin":
+            q = q.where(VideoSession.uploaded_by == user.id)
+        n = sum(cancel_job(db, s, user.name or user.email) for s in list(db.scalars(q)))
+        audit.record(db, user, "stop_all", "session", "", {"stopped": n}, ip(request))
+        return RedirectResponse("/sessions", status_code=303)
+
+    @app.post("/sessions/{sid}/stop")
+    def stop(sid: int, request: Request, csrf_token: str = Form("", alias="csrf"),
+             user: User = Depends(operator_up), db: Session = Depends(get_db)):
         check_csrf(request, csrf_token)
         s = db.get(VideoSession, sid) or _404()
-        if s.status == "running":
-            raise HTTPException(409, "Job is running; try again when it finishes")
+        own_only(user, s)
+        if cancel_job(db, s, user.name or user.email):
+            audit.record(db, user, "stop", "session", s.video_id, ip=ip(request))
+        return RedirectResponse("/sessions", status_code=303)
+
+    @app.post("/sessions/{sid}/delete")
+    def delete(sid: int, request: Request, csrf_token: str = Form("", alias="csrf"),
+               user: User = Depends(operator_up), db: Session = Depends(get_db)):
+        check_csrf(request, csrf_token)
+        s = db.get(VideoSession, sid) or _404()
+        if user.role != "admin":  # uploaders may remove their own mistakes, never an assessed recording
+            own_only(user, s)
+            if s.status == "completed" or db.scalar(
+                    select(Assessment.id).where(Assessment.session_id == s.id).limit(1)):
+                raise HTTPException(403, "Only an admin can delete this recording")
+        cancel_job(db, s, user.name or user.email)  # deleting a queued or running scan stops it first
         vid = s.video_id
         delete_session(db, storage, settings, s)
         audit.record(db, user, "delete", "session", vid, ip=ip(request))

@@ -56,7 +56,7 @@ def purge_expired_videos(db: Session, storage, settings: Settings) -> int:
     n = 0
     for s in db.scalars(select(VideoSession).where(VideoSession.video_deleted_at.is_(None),
                                                    VideoSession.created_at < cutoff,
-                                                   VideoSession.status.in_(("completed", "failed", "quarantined")))):
+                                                   VideoSession.status.in_(("completed", "failed", "quarantined", "cancelled")))):
         _remove_video(s, storage)
         n += 1
     db.commit()

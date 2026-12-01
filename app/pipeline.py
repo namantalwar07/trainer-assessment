@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -29,7 +29,7 @@ from app.db import (
     VideoSession,
     utcnow,
 )
-from app.gemini.base import AssessmentEngine, TokenUsage, TransientError
+from app.gemini.base import AssessmentEngine, Stopped, TokenUsage, TransientError
 from app.prompts import PROMPT_VERSION, build_extract_prompt, build_score_prompt
 from app.recdate import date_from_metadata
 from app.reports.pdf import build_pdf
@@ -82,12 +82,44 @@ def _finish(job: ProcessingJob, status: str, error: str | None = None) -> None:
     job.session.status = status
 
 
+def _check_stopped(db: Session, job_id: str) -> None:
+    """Called before each paid step, so nothing further is sent to Gemini once a job is stopped."""
+    if db.scalar(select(ProcessingJob.status).where(ProcessingJob.id == job_id)) in ("cancelled", None):
+        raise Stopped
+
+
+def _is_stopped(sm: sessionmaker, job_id: str) -> bool:
+    """Asked by the engine while it waits for Gemini, on its own short-lived database session."""
+    with sm() as db:
+        return db.scalar(select(ProcessingJob.status).where(ProcessingJob.id == job_id)) in ("cancelled", None)
+
+
+def cancel_job(db: Session, session: VideoSession, who: str) -> bool:
+    """Stop a queued or running job. A running one ends after the step in progress, which may still be charged."""
+    changed = False
+    for job in session.jobs:
+        for state in ("queued", "running"):  # compare-and-set: the worker may be claiming it right now
+            values = {"status": "cancelled", "error": f"Stopped by {who}"}
+            if state == "queued":
+                values["finished_at"] = utcnow()  # nothing is working on it
+            if db.execute(update(ProcessingJob).where(ProcessingJob.id == job.id, ProcessingJob.status == state)
+                          .values(**values)).rowcount:
+                changed = True
+                break
+    if changed:
+        session.status = "cancelled"
+    db.commit()
+    return changed
+
+
 def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engine: AssessmentEngine,
             rubric: Rubric, sleep: Callable[[float], None] = time.sleep) -> None:
     db: Session = sm()
     handles: list = []  # (Files API handle, its UploadedFile row) for every part analysed
+    usage: dict = {"total": {}}
     try:
         job = db.get(ProcessingJob, job_id)
+        _check_stopped(db, job_id)  # stopped between being picked up and starting
         sess = job.session
         job.status, job.started_at, job.api_path = "running", utcnow(), engine.api_path
         job.attempts += 1
@@ -104,7 +136,6 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
             "learning_outcomes": module.learning_outcomes if module else "",
             "reference_content": module.reference_content if module else "", "duration_seconds": 0,
         }
-        usage = {"total": {}}
 
         with storage.local_copy(sess.storage_key) as local_path:
             v = validate_video(Path(local_path), settings)
@@ -145,7 +176,8 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
                         _add_usage(usage, "extract", TokenUsage(tu.get("input", 0), tu.get("output", 0),
                                                                 tu.get("thinking", 0)))
                         continue
-                    pctx = dict(ctx)
+                    _check_stopped(db, job_id)
+                    pctx = dict(ctx, should_stop=lambda: _is_stopped(sm, job_id))
                     if len(chunks) > 1:
                         end = ch.offset + ch.duration
                         pctx.update(duration_seconds=ch.duration, part_note=part_note(i, len(chunks), ch.offset, end),
@@ -155,6 +187,7 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
                     db.add(up)
                     handles.append((h, up))
                     db.commit()
+                    _check_stopped(db, job_id)
                     ex_i = with_backoff(lambda hh=h, pc=pctx: engine.extract(hh, build_extract_prompt(pc), pc),
                                         settings, sleep)
                     extract_path = ex_i.api_path or engine.api_path
@@ -172,6 +205,7 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
         payload, notes, errors, retries = None, [], ["no attempt"], 0
         score_usage = TokenUsage()
         for attempt in range(1, settings.max_validation_retries + 2):
+            _check_stopped(db, job_id)
             score_prompt = build_score_prompt(ctx, rubric, settings, extract_text, feedback=None if attempt == 1 else errors)
             res = with_backoff(lambda prompt=score_prompt: engine.score(prompt, ctx), settings, sleep)
             score_usage = TokenUsage(score_usage.input_tokens + res.usage.input_tokens,
@@ -204,6 +238,7 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
             db.commit()
             return
 
+        _check_stopped(db, job_id)
         # Backend identity overrides: never trust ids echoed by the model.
         payload.update(video_id=sess.video_id, trainer_id=sess.trainer.trainer_code,
                        primary_language=sess.language)
@@ -255,25 +290,40 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
             db.commit()
         audit.record(db, None, "score", "assessment", sess.video_id,
                      {"overall": result.overall_score, "band": result.band}, email="system")
-    except Exception as e:  # noqa: BLE001 - job boundary: record and surface, never crash the worker
+    except Stopped:
         db.rollback()
         job = db.get(ProcessingJob, job_id)
         if job is not None:
+            job.finished_at = utcnow()
+            if usage["total"]:
+                job.token_usage, job.cost_usd = usage, estimate_cost_usd(usage, settings)
+            log.info("job %s stopped on request", job_id[:8])
+            db.commit()
+    except Exception as e:  # noqa: BLE001 - job boundary: record and surface, never crash the worker
+        db.rollback()
+        job = db.get(ProcessingJob, job_id)
+        if job is not None and job.status == "cancelled":  # it was stopped; an error while stopping is expected
+            job.finished_at = utcnow()
+            db.commit()
+        elif job is not None:
             _finish(job, "failed", f"{type(e).__name__}: {str(e)[:500]}")
             db.commit()
     finally:
         for h, up in handles:  # Files API cleanup on every terminal state
             engine.release(h)
-            up.deleted_at = utcnow()
-        if handles:
-            db.commit()
+            try:
+                up.deleted_at = utcnow()
+                db.commit()
+            except Exception:  # noqa: BLE001 - the record may have been deleted while processing
+                db.rollback()
         db.close()
 
 
 def retry_job(db: Session, session: VideoSession) -> bool:
-    """Requeue a failed job. Each run uploads a fresh Files object, so 48h expiry is never a problem."""
+    """Requeue a failed or stopped job. Each run uploads a fresh Files object, so 48h expiry is never a problem."""
     job = max(session.jobs, key=lambda j: j.created_at)
-    if job.status != "failed":
+    stopped = job.status == "cancelled" and job.finished_at is not None  # not while it is still winding down
+    if job.status != "failed" and not stopped:
         return False
     job.status, job.error, job.finished_at, session.status = "queued", None, None, "queued"
     db.commit()

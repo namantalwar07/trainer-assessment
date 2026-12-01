@@ -7,6 +7,7 @@ Run standalone with `python -m app.worker`, or embedded in the web process (EMBE
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
@@ -14,13 +15,15 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings
-from app.db import ProcessingJob
+from app.db import ProcessingJob, utcnow
 from app.gemini import make_engine
 from app.pipeline import run_job
 from app.reports.excel import regenerate_workbook
 from app.rubric import Rubric
 
 _excel_lock = threading.Lock()
+
+log = logging.getLogger("app.worker")
 
 
 def claim_next(sm: sessionmaker) -> str | None:
@@ -48,6 +51,8 @@ def recover_interrupted(sm: sessionmaker) -> int:
                            "too large for the server's memory). Use Retry once the server has more memory."))
         n = db.execute(update(ProcessingJob).where(ProcessingJob.status == "running")
                        .values(status="queued")).rowcount
+        db.execute(update(ProcessingJob).where(ProcessingJob.status == "cancelled",
+                                               ProcessingJob.finished_at.is_(None)).values(finished_at=utcnow()))
         db.commit()
         return n
 
@@ -83,8 +88,11 @@ class WorkerPool:
             if job_id is None:
                 self.stop.wait(1.0)
                 continue
-            run_job(job_id, sm=self.sm, settings=self.settings, storage=self.storage,
-                    engine=self.engine, rubric=self.rubric)
+            try:
+                run_job(job_id, sm=self.sm, settings=self.settings, storage=self.storage,
+                        engine=self.engine, rubric=self.rubric)
+            except Exception:  # noqa: BLE001 - one bad job (e.g. deleted mid-way) must not end the worker
+                log.exception("job %s ended unexpectedly", job_id[:8])
             if queue_is_empty(self.sm):  # batch drained: regenerate the master workbook
                 with _excel_lock:
                     try:

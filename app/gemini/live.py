@@ -18,6 +18,7 @@ from app.config import Settings
 from app.gemini.base import (
     AssessmentEngine,
     StageResult,
+    Stopped,
     TokenUsage,
     TransientError,
     VideoHandle,
@@ -115,8 +116,8 @@ class LiveEngine(AssessmentEngine):
     # ----- Stage 1 -----
     def extract(self, handle: VideoHandle, prompt: str, ctx: dict) -> StageResult:
         try:
-            return self._extract_interactions(handle, prompt)
-        except TransientError:
+            return self._extract_interactions(handle, prompt, ctx.get("should_stop"))
+        except (TransientError, Stopped):  # a stopped job must never fall back to a second paid call
             raise
         except Exception as e:
             err = classify(e) if not isinstance(e, RuntimeError) else e
@@ -127,7 +128,7 @@ class LiveEngine(AssessmentEngine):
             log.warning("Interactions path failed (%s); falling back to generate_content", str(err)[:200])
             return self._extract_generate_content(handle, prompt)
 
-    def _extract_interactions(self, handle: VideoHandle, prompt: str) -> StageResult:
+    def _extract_interactions(self, handle: VideoHandle, prompt: str, should_stop=None) -> StageResult:
         video: dict = {"type": "video", "uri": handle.uri, "mime_type": handle.mime_type,
                        "processing": "agentic"}
         if self.settings.video_resolution:
@@ -144,8 +145,14 @@ class LiveEngine(AssessmentEngine):
                 if time.time() > deadline:
                     raise TransientError("Interaction polling timed out")
                 time.sleep(self.settings.poll_interval_seconds)
+                if should_stop and should_stop():
+                    try:  # end the analysis on Google's side too, not just stop waiting for it
+                        self.client.interactions.cancel(inter.id)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Could not cancel the Gemini interaction: %s", str(e)[:200])
+                    raise Stopped
                 inter = self.client.interactions.get(inter.id)
-        except (TransientError, RuntimeError):
+        except (TransientError, RuntimeError, Stopped):
             raise
         except Exception as e:
             raise classify(e) from e

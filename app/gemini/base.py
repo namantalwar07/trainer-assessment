@@ -36,6 +36,10 @@ class TransientError(RuntimeError):
     """Retry with backoff (rate limit, 5xx, network)."""
 
 
+class Stopped(Exception):
+    """A person pressed Stop (or the record was removed) while the job was being processed."""
+
+
 class AssessmentEngine(ABC):
     model: str
     api_path: str  # recorded on every job for cost reconciliation

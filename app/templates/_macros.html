@@ -3,6 +3,6 @@
 <span class="pill {{ c }}">{{ b }}</span>
 {%- endmacro %}
 {% macro status(s) -%}
-{%- set c = {'completed':'ok','failed':'bad','quarantined':'bad','running':'good run','queued':''}.get(s,'') -%}
-<span class="pill {{ c }}">{{ s|capitalize }}</span>
+{%- set c = {'completed':'ok','failed':'bad','quarantined':'bad','running':'good run','queued':'','cancelled':'warn'}.get(s,'') -%}
+<span class="pill {{ c }}">{{ 'Stopped' if s == 'cancelled' else s|capitalize }}</span>
 {%- endmacro %}
