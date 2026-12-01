@@ -146,3 +146,22 @@ def test_rows_never_stay_on_running_after_the_job_has_ended(app):  # noqa: F811
         db.commit()
     admin.post("/sessions/1/stop", data={"csrf": csrf_of(admin)})
     assert _state(app)[0] == ("failed", "failed")
+
+
+def test_retry_all_queues_failed_and_stopped_videos_of_your_own_only(app):  # noqa: F811
+    admin, op = login(app, "admin"), login(app, "operator")
+    upload(admin)
+    upload(op, name=SECOND, data=fake_mp4(2))
+    admin.post("/sessions/stop-all", data={"csrf": csrf_of(admin)})
+    with app.state.sm() as db:
+        first = db.get(VideoSession, 1)
+        first.status, first.jobs[0].status, first.jobs[0].attempts = "failed", "failed", 2
+        db.commit()
+    assert "Retry all (1)" in op.get("/sessions").text and "Retry all (2)" in admin.get("/sessions").text
+    op.post("/sessions/retry-all", data={"csrf": csrf_of(op)})
+    assert _state(app) == [("failed", "failed"), ("queued", "queued")]
+    admin.post("/sessions/retry-all", data={"csrf": csrf_of(admin)})
+    assert _state(app) == [("queued", "queued")] * 2
+    with app.state.sm() as db:
+        assert db.get(VideoSession, 1).jobs[0].attempts == 0
+    assert "Retry all" not in admin.get("/sessions").text

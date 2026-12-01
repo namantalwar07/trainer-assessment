@@ -215,6 +215,9 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             "done": sum(r["s"].status == "completed" for r in rows),
             "active": sum(r["s"].status in ("queued", "running") for r in rows),
             "problem": sum(r["s"].status in ("failed", "quarantined") for r in rows),
+            "retryable": sum(r["s"].status in ("failed", "cancelled") and not r["s"].video_deleted_at
+                             and not (r["job"] and r["job"].status == "cancelled" and not r["job"].finished_at)
+                             for r in rows),
             "review": sum(bool(r["a"] and r["a"].human_review_required) for r in rows),
         }
         scored = [r["a"].overall_score for r in rows if r["a"] and r["a"].overall_score is not None]
@@ -429,6 +432,18 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             q = q.where(VideoSession.uploaded_by == user.id)
         n = sum(cancel_job(db, s, user.name or user.email) for s in list(db.scalars(q)))
         audit.record(db, user, "stop_all", "session", "", {"stopped": n}, ip(request))
+        return RedirectResponse("/sessions", status_code=303)
+
+    @app.post("/sessions/retry-all")
+    def retry_all(request: Request, csrf_token: str = Form("", alias="csrf"),
+                  user: User = Depends(operator_up), db: Session = Depends(get_db)):
+        """Queue every failed or stopped scan again: an uploader's own recordings, or everyone's for an admin."""
+        check_csrf(request, csrf_token)
+        q = select(VideoSession).where(VideoSession.status.in_(("failed", "cancelled"))).order_by(VideoSession.id)
+        if user.role != "admin":
+            q = q.where(VideoSession.uploaded_by == user.id)
+        n = sum(retry_job(db, s) for s in list(db.scalars(q)) if s.jobs and not s.video_deleted_at)
+        audit.record(db, user, "retry_all", "session", "", {"queued": n}, ip(request))
         return RedirectResponse("/sessions", status_code=303)
 
     @app.post("/sessions/{sid}/stop")

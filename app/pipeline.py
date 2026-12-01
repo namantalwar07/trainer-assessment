@@ -340,6 +340,7 @@ def retry_job(db: Session, session: VideoSession) -> bool:
     if job.status != "failed" and not stopped:
         return False
     job.status, job.error, job.finished_at, session.status = "queued", None, None, "queued"
+    job.attempts = 0  # a person asked for a fresh try: allow the usual restart recovery again
     db.commit()
     return True
 
