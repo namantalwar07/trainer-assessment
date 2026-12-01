@@ -21,6 +21,7 @@ ALLOWED = ("sharepoint.com", "onedrive.live.com", "1drv.ms", "1drv.com", "onedri
            "microsoftpersonalcontent.com", "live.com")
 _UA = "Mozilla/5.0 (compatible; TrainerAssessment/1.0)"
 _FALLBACK = "onedrive_recording.mp4"
+MAX_DEPTH, MAX_FOLDERS, MAX_LISTED = 5, 300, 1000  # limits on scanning a linked folder's subfolders
 VIDEO_RE = re.compile(r"\.(mp4|mov)$", re.I)
 NO_ACCESS = ("The server's company account cannot open this file. Ask the admin to give the Trainer Assessment "
              "app access to the folder that holds it, or share the file with 'Anyone with the link'.")
@@ -85,12 +86,35 @@ class GraphAccess:
             if not e["dl"]:
                 raise LinkError("That link has no downloadable file. Paste the link to the video itself.")
             return {"kind": "file", **e}
-        files, nxt = [], f"/shares/u!{enc}/driveItem/children?$top=200"
-        while nxt and len(files) < 1000:
-            page = self._get(nxt)
-            files += [self._entry(c) for c in page.get("value", []) if "file" in c and VIDEO_RE.search(c.get("name", ""))]
-            nxt = page.get("@odata.nextLink")
-        return {"kind": "folder", "files": sorted(files, key=lambda f: f["name"].lower())}
+        files, complete = self._walk(f"/shares/u!{enc}/driveItem/children?$top=200")
+        return {"kind": "folder", "complete": complete, "files": sorted(files, key=lambda f: f["path"].lower())}
+
+    def _walk(self, start: str) -> tuple[list[dict], bool]:
+        """Every video in a folder and its subfolders. Returns (files, False if a safety limit stopped the scan)."""
+        files: list[dict] = []
+        queue = [(start, "", 0)]  # (listing address, path shown to the user, depth below the linked folder)
+        opened, complete = 0, True
+        while queue:
+            nxt, prefix, depth = queue.pop(0)
+            opened += 1
+            if opened > MAX_FOLDERS or len(files) >= MAX_LISTED:
+                return files, False
+            while nxt:
+                page = self._get(nxt)
+                for c in page.get("value", []):
+                    name = c.get("name", "")
+                    if "file" in c and VIDEO_RE.search(name):
+                        files.append({**self._entry(c), "path": prefix + name})
+                    elif "folder" in c:
+                        e = self._entry(c)
+                        if depth >= MAX_DEPTH or not (e["drive"] and e["id"]):
+                            complete = False
+                            continue
+                        q = urllib.parse.quote
+                        queue.append((f"/drives/{q(e['drive'], safe='')}/items/{q(e['id'], safe='')}/children?$top=200",
+                                      f"{prefix}{name}/", depth + 1))
+                nxt = page.get("@odata.nextLink")
+        return files, complete
 
     def by_id(self, drive: str, item: str) -> tuple[str, str]:
         q = urllib.parse.quote

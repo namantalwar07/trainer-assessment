@@ -282,8 +282,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             return JSONResponse({"ok": True, "kind": "file"})
         files = found["files"][:MAX_FOLDER_FILES]
         audit.record(db, user, "folder_listed", "file", url[:100], {"videos": len(found["files"])}, ip(request))
-        return JSONResponse({"ok": True, "kind": "folder", "total": len(found["files"]), "capped": len(found["files"]) > len(files),
-                             "files": [{"name": f["name"], "size": f["size"], "token": _sign(f["drive"], f["id"])} for f in files]})
+        return JSONResponse({"ok": True, "kind": "folder", "total": len(found["files"]), "capped": len(found["files"]) > len(files), "complete": found["complete"],
+                             "files": [{"name": f["path"], "size": f["size"], "token": _sign(f["drive"], f["id"])} for f in files]})
 
     @app.post("/api/upload-link")
     def api_upload_link(request: Request, url: str = Form(""), item: str = Form(""), language: str = Form(...),

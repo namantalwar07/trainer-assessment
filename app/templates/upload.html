@@ -17,7 +17,7 @@
 <div class="row" style="margin-top:14px" id="actions" hidden><button id="go">Upload all</button><button class="ghost" id="clear">Clear list</button><span class="small" id="summary"></span></div>
 </div>
 <div class="card"><h2>Or add from a OneDrive / SharePoint link</h2>
-<p class="small" style="margin-top:0">Paste one link per line: a single video, or a <b>folder</b> link, in which case every video in it is queued (up to 50 at a time; each costs about ₹40–100 to analyse). Each link must be shared as <b>Anyone with the link can view</b> (or sit in the folder the company has given this tool access to); the server downloads the video itself, so your own internet speed does not matter. It uses the language, city, trainer, module and date chosen above.</p>
+<p class="small" style="margin-top:0">Paste one link per line: a single video, or a <b>folder</b> link, in which case every video in it and in its subfolders is queued (up to 50 at a time; each costs about ₹40–100 to analyse). Each link must be shared as <b>Anyone with the link can view</b> (or sit in the folder the company has given this tool access to); the server downloads the video itself, so your own internet speed does not matter. It uses the language, city, trainer, module and date chosen above.</p>
 <textarea id="links" rows="3" placeholder="https://1drv.ms/v/s!...&#10;https://yourcompany.sharepoint.com/:v:/g/personal/..."></textarea>
 <div class="row" style="margin-top:10px"><button id="golink">Add from links</button><span class="small" id="linksum"></span></div>
 <div class="tbl-wrap" id="linkwrap" hidden style="margin-top:10px"><table><thead><tr><th>Link</th><th>Result</th></tr></thead><tbody id="linklist"></tbody></table></div></div>
@@ -90,7 +90,8 @@ $('golink').onclick=async()=>{
       if(!e.ok){cell.innerHTML=`<span class="bad">${esc(e.message||'Could not read the link')}</span>`;total++;continue}
       if(e.kind==='folder'){
         cell.innerHTML=`<span class="ok">Folder: ${e.files.length} video(s)</span>`+(e.capped?` <small>(only the first ${e.files.length} of ${e.total} are queued; add the link again later for the rest)</small>`:'');
-        if(!e.files.length)cell.innerHTML+=' <span class="bad">No .mp4 or .mov files in this folder</span>';
+        if(!e.files.length)cell.innerHTML+=' <span class="bad">No .mp4 or .mov files in this folder or its subfolders</span>';
+        if(!e.complete)cell.innerHTML+=' <span class="bad">Some subfolders were too deep or too many to scan; paste their links separately.</span>';
         for(const f of e.files){ total++; const c=addRow('  '+f.name+' ('+fmt(f.size)+')'); c.textContent='Downloading and checking… this can take a few minutes for a large video';
           try{ok+=show(c,await post({item:f.token}))}catch{c.innerHTML='<span class="bad">Network problem. Add this file again.</span>'}}
       } else { total++; cell.textContent='Downloading and checking… this can take a few minutes for a large video'; ok+=show(cell,await post({url:u})); }

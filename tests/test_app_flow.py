@@ -382,12 +382,16 @@ class _Share:
                     self.end_headers()
                     port = self.server.server_port
                     self.wfile.write(('{"value": [{"name": "b.mp4", "size": 9, "id": "I2", "file": {}, "parentReference": {"driveId": "D"}},'
-                                      '{"name": "notes.txt", "id": "I3", "file": {}}, {"name": "sub", "id": "I4", "folder": {}},'
+                                      '{"name": "notes.txt", "id": "I3", "file": {}}, {"name": "Mentee One", "id": "I4", "folder": {}, "parentReference": {"driveId": "D"}},'
                                       '{"name": "a.mov", "size": 5, "id": "I1", "file": {}, "parentReference": {"driveId": "D"}}]}').encode())
                 elif "/shares/" in self.path and self.path_hint().endswith("/folder"):
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(b'{"name": "Recordings", "folder": {}, "id": "F"}')
+                elif "/drives/D/items/I4/children" in self.path:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"value": [{"name": "c.mp4", "size": 7, "id": "I5", "file": {}, "parentReference": {"driveId": "D"}}]}')
                 elif "/drives/D/items/" in self.path:
                     self.send_response(200)
                     self.end_headers()
@@ -477,7 +481,8 @@ def test_folder_link_lists_videos_and_each_is_queued(settings, monkeypatch):
     try:
         g = GraphAccess("t", "c", "s", base=share.url, token_url=share.url + "/token")
         found = g.resolve(share.url + "/x/folder")
-        assert found["kind"] == "folder" and [f["name"] for f in found["files"]] == ["a.mov", "b.mp4"]  # videos only
+        assert found["kind"] == "folder" and found["complete"]
+        assert [f["path"] for f in found["files"]] == ["a.mov", "b.mp4", "Mentee One/c.mp4"]  # videos only, subfolders too
         monkeypatch.setattr(web, "GraphAccess", lambda *a, **k: g)
         monkeypatch.setattr(web, "open_item",
                             lambda gr, d, i: open_item(gr, d, i, allowed=("127.0.0.1",), https_only=False))
@@ -488,7 +493,7 @@ def test_folder_link_lists_videos_and_each_is_queued(settings, monkeypatch):
         op = login(a, "operator")
         h = {"X-CSRF-Token": csrf_of(op, "/upload")}
         e = op.post("/api/link-expand", data={"url": "https://x.sharepoint.com/folder"}, headers=h).json()
-        assert e["kind"] == "folder" and [f["name"] for f in e["files"]] == ["a.mov", "b.mp4"]
+        assert e["kind"] == "folder" and [f["name"] for f in e["files"]] == ["a.mov", "b.mp4", "Mentee One/c.mp4"]
         r = op.post("/api/upload-link", data={"item": e["files"][1]["token"], "language": "Hindi"}, headers=h)
         assert r.status_code == 200 and r.json()["ok"] and r.json()["filename"] == "From Folder.mp4"
         assert op.post("/api/upload-link", data={"item": "forged.token", "language": "Hindi"}, headers=h).status_code == 400
