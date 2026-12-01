@@ -125,3 +125,24 @@ def test_stop_cancels_the_gemini_analysis_and_never_falls_back(settings):
     with pytest.raises(Stopped):
         engine.extract(VideoHandle("f", "u", "video/mp4"), "p", {"should_stop": lambda: True})
     assert cancelled == ["i1"]
+
+
+def test_rows_never_stay_on_running_after_the_job_has_ended(app):  # noqa: F811
+    from app.worker import recover_interrupted
+
+    admin = login(app, "admin")
+    upload(admin)
+    upload(admin, name=SECOND, data=fake_mp4(2))
+    sm = app.state.sm
+    with sm() as db:  # job 1: crashed the server twice; job 2: left stale by the earlier version
+        first, second = list(db.scalars(select(VideoSession).order_by(VideoSession.id)))
+        first.status, first.jobs[0].status, first.jobs[0].attempts = "running", "running", 2
+        second.status, second.jobs[0].status = "running", "failed"
+        db.commit()
+    recover_interrupted(sm)
+    assert _state(app) == [("failed", "failed")] * 2
+    with sm() as db:  # pressing Stop on a stale row also repairs it
+        db.get(VideoSession, 1).status = "running"
+        db.commit()
+    admin.post("/sessions/1/stop", data={"csrf": csrf_of(admin)})
+    assert _state(app)[0] == ("failed", "failed")

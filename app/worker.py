@@ -15,9 +15,9 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings
-from app.db import ProcessingJob, utcnow
+from app.db import ProcessingJob, VideoSession, utcnow
 from app.gemini import make_engine
-from app.pipeline import run_job
+from app.pipeline import run_job, sync_status
 from app.reports.excel import regenerate_workbook
 from app.rubric import Rubric
 
@@ -53,6 +53,11 @@ def recover_interrupted(sm: sessionmaker) -> int:
                        .values(status="queued")).rowcount
         db.execute(update(ProcessingJob).where(ProcessingJob.status == "cancelled",
                                                ProcessingJob.finished_at.is_(None)).values(finished_at=utcnow()))
+        db.flush()
+        # The Sessions page shows the recording's status, so it must follow its job. This also repairs rows that
+        # an earlier version left showing "Running" after marking the job failed.
+        for s in db.scalars(select(VideoSession).where(VideoSession.status.in_(("queued", "running")))):
+            sync_status(s)
         db.commit()
         return n
 

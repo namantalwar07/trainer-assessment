@@ -94,6 +94,17 @@ def _is_stopped(sm: sessionmaker, job_id: str) -> bool:
         return db.scalar(select(ProcessingJob.status).where(ProcessingJob.id == job_id)) in ("cancelled", None)
 
 
+def sync_status(session: VideoSession) -> bool:
+    """Make a recording's status match its latest job. Returns True if it had drifted."""
+    if not session.jobs:
+        return False
+    latest = max(session.jobs, key=lambda j: j.created_at)
+    if session.status == latest.status:
+        return False
+    session.status = latest.status
+    return True
+
+
 def cancel_job(db: Session, session: VideoSession, who: str) -> bool:
     """Stop a queued or running job. A running one ends after the step in progress, which may still be charged."""
     changed = False
@@ -108,6 +119,9 @@ def cancel_job(db: Session, session: VideoSession, who: str) -> bool:
                 break
     if changed:
         session.status = "cancelled"
+    else:  # nothing is really queued or running: correct a stale "Running" label
+        db.expire_all()
+        sync_status(session)
     db.commit()
     return changed
 
