@@ -29,6 +29,15 @@ NEEDS_SHARING = ("This link needs a sign-in. In OneDrive choose Share, set it to
                  "then copy that link.")
 
 
+TOKEN_HINTS = {
+    "7000215": "MS_CLIENT_SECRET is wrong: copy the secret's Value, not its Secret ID.",
+    "7000222": "The client secret has expired: create a new one.",
+    "700016": "MS_CLIENT_ID was not found in this organisation: check it and MS_TENANT_ID.",
+    "90002": "MS_TENANT_ID is wrong: copy the Directory (tenant) ID.",
+    "900023": "MS_TENANT_ID is not a valid ID: copy the Directory (tenant) ID.",
+}
+
+
 class LinkError(ValueError):
     pass
 
@@ -49,12 +58,20 @@ class GraphAccess:
         body = urllib.parse.urlencode({"client_id": self.client_id, "client_secret": self.secret,
                                        "grant_type": "client_credentials",
                                        "scope": "https://graph.microsoft.com/.default"}).encode()
+        failed = "The company sign-in for OneDrive is not working. "
         try:
             with urllib.request.urlopen(urllib.request.Request(self.token_url, data=body), timeout=30) as r:
                 return json.load(r)["access_token"]
-        except (urllib.error.URLError, KeyError, ValueError) as e:
-            raise LinkError("The company sign-in for OneDrive is not working. Ask the admin to check the "
-                            "Microsoft app settings on the server.") from e
+        except urllib.error.HTTPError as e:
+            # Only Microsoft's error number is shown: it identifies the wrong setting without revealing any value.
+            m = re.search(rb"AADSTS(\d+)", e.read())
+            code = m.group(1).decode() if m else ""
+            hint = TOKEN_HINTS.get(code, "Ask the admin to check the three MS_ settings on the server.")
+            raise LinkError(f"{failed}{hint} (Microsoft {'AADSTS' + code if code else f'HTTP {e.code}'})") from e
+        except urllib.error.URLError as e:
+            raise LinkError(failed + "The server could not reach Microsoft. Try again in a minute.") from e
+        except (KeyError, ValueError) as e:
+            raise LinkError(failed + "Microsoft sent an unexpected reply.") from e
 
     def _get(self, path_or_url: str) -> dict:
         full = path_or_url if path_or_url.startswith("http") else self.base + path_or_url

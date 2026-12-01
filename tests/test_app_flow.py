@@ -505,6 +505,22 @@ def test_folder_link_lists_videos_and_each_is_queued(settings, monkeypatch):
         share.close()
 
 
+def test_failed_company_sign_in_names_the_wrong_setting(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    from app.linkfetch import GraphAccess, LinkError
+
+    def refuse(*a, **k):
+        body = io.BytesIO(b'{"error_description": "AADSTS7000215: Invalid client secret provided."}')
+        raise urllib.error.HTTPError("u", 401, "no", {}, body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(LinkError, match=r"Value, not its Secret ID.*AADSTS7000215") as e:
+        GraphAccess("t", "c", "topsecret").resolve("https://x.sharepoint.com/f")
+    assert "topsecret" not in str(e.value)
+
+
 def test_direct_url_rewriting_for_sharepoint_and_onedrive():
     import urllib.request
 
