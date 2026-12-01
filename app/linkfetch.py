@@ -51,17 +51,21 @@ class GraphAccess:
 
     def __init__(self, tenant: str, client_id: str, secret: str, *, base: str = GRAPH_BASE, token_url: str = ""):
         self.tenant, self.client_id, self.secret = tenant, client_id, secret
+        self._cached = ""
         self.base = base.rstrip("/")
         self.token_url = token_url or TOKEN_URL.format(tenant=urllib.parse.quote(tenant))
 
     def _token(self) -> str:
+        if self._cached:  # one sign-in per link: a folder scan makes hundreds of requests
+            return self._cached
         body = urllib.parse.urlencode({"client_id": self.client_id, "client_secret": self.secret,
                                        "grant_type": "client_credentials",
                                        "scope": "https://graph.microsoft.com/.default"}).encode()
         failed = "The company sign-in for OneDrive is not working. "
         try:
             with urllib.request.urlopen(urllib.request.Request(self.token_url, data=body), timeout=30) as r:
-                return json.load(r)["access_token"]
+                self._cached = json.load(r)["access_token"]
+                return self._cached
         except urllib.error.HTTPError as e:
             # Only Microsoft's error number is shown: it identifies the wrong setting without revealing any value.
             m = re.search(rb"AADSTS(\d+)", e.read())

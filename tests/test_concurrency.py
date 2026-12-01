@@ -65,3 +65,20 @@ def test_parallel_identical_uploads_only_one_wins(settings):
     assert all("uplicate" in r.message for r in results if not r.ok)
     with sm() as db:
         assert db.scalar(select(func.count()).select_from(VideoSession)) == 1
+
+
+def test_job_that_keeps_crashing_the_server_is_not_requeued_forever(tmp_path):
+    from app.db import Base, ProcessingJob, make_session_factory
+    from app.worker import recover_interrupted
+
+    sm = make_session_factory(f"sqlite:///{tmp_path / 'r.db'}")
+    Base.metadata.create_all(sm.kw["bind"])
+    with sm() as db:
+        db.connection().exec_driver_sql("PRAGMA foreign_keys=OFF")  # only the job rows matter here
+        db.add(ProcessingJob(id="once", session_id=1, status="running", attempts=1))
+        db.add(ProcessingJob(id="twice", session_id=1, status="running", attempts=2))
+        db.commit()
+    assert recover_interrupted(sm) == 1
+    with sm() as db:
+        assert db.get(ProcessingJob, "once").status == "queued"
+        assert db.get(ProcessingJob, "twice").status == "failed"

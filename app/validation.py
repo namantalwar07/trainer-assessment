@@ -106,7 +106,7 @@ def validate_video(path: Path, settings: Settings) -> ValidationResult:
     if not res.errors:
         # Integrity: decode the first and last 20 s (a full decode of 90 min is too slow).
         for label, args in (("start", ["-t", "20"]), ("end", ["-sseof", "-20"])):
-            d = _run(["ffmpeg", "-v", "error", "-xerror", *args, "-i", str(path), "-f", "null", "-"])
+            d = _run(["ffmpeg", "-v", "error", "-xerror", "-threads", "1", *args, "-i", str(path), "-f", "null", "-"])
             if d.returncode != 0 or d.stderr.strip():
                 res.errors.append(f"Part of the recording ({label}) could not be decoded. " + _friendly(d.stderr, path))
     res.ok = not res.errors

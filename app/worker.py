@@ -37,8 +37,15 @@ def claim_next(sm: sessionmaker) -> str | None:
 
 
 def recover_interrupted(sm: sessionmaker) -> int:
-    """Jobs left 'running' by a crash go back to the queue (single worker process assumed)."""
+    """Jobs left 'running' by a crash go back to the queue (single worker process assumed).
+
+    A job that has already been interrupted twice is marked failed instead: if processing it is what crashes the
+    server (for example out of memory), re-queuing it forever would keep the site down and keep costing money.
+    """
     with sm() as db:
+        db.execute(update(ProcessingJob).where(ProcessingJob.status == "running", ProcessingJob.attempts >= 2)
+                   .values(status="failed", error="The server stopped twice while processing this video (it may be "
+                           "too large for the server's memory). Use Retry once the server has more memory."))
         n = db.execute(update(ProcessingJob).where(ProcessingJob.status == "running")
                        .values(status="queued")).rowcount
         db.commit()

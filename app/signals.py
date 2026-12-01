@@ -69,7 +69,7 @@ def measure_signals(path: Path, duration: float, settings: Settings) -> dict:
         sig["errors"].append(f"silence detection failed: {str(e)[:120]}")
     if settings.run_freeze_detect:
         try:
-            err = _ffmpeg(["-i", str(path), "-an", "-vf",
+            err = _ffmpeg(["-filter_threads", "1", "-threads", "1", "-i", str(path), "-an", "-vf",  # 1 thread: small servers
                            f"fps=2,scale=160:-2,freezedetect=n=0.003:d={settings.freeze_min_seconds}",
                            "-f", "null", "-"], timeout=2400)
             sig["freezes"] = parse_freeze(err, duration)
