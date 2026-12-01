@@ -168,6 +168,32 @@ def _standard_review(r: dict) -> list:
 
 
 # ---------------------------------------------------------------- additional analysis
+def _effective_time(ta: dict) -> list:
+    s: list = [_p("Effective teaching time", H3)]
+    eff, tot = ta["effective_seconds"] / 60, ta["total_seconds"] / 60
+    ok = ta["meets_threshold"]
+    verdict = (f"MEETS the {ta['threshold_minutes']:g} minute expectation" if ok
+               else f"BELOW the {ta['threshold_minutes']:g} minute expectation")
+    s.append(Paragraph(escape(f"{eff:.0f} min effective teaching time out of a {tot:.0f} min recording: {verdict}."),
+                       ParagraphStyle("v", parent=BODY, textColor=colors.HexColor("#067647") if ok else RED)))
+    s.append(_p("Counts only real teaching and supervised participant exercises. Technical problems, "
+                "trainer silence, pauses, breaks, absence and off-task time are all deducted.", SMALL))
+    s += [Spacer(1, 2 * mm), _timeline_strip(ta)]
+    legend = "   ".join(f'<font color="{STATE_COLORS[k]}">&#9632;</font> {escape(STATE_LABELS[k])} {v / 60:.0f} min'
+                        for k, v in ta["breakdown"].items() if v)
+    s.append(Paragraph(legend, SMALL))
+    return s
+
+
+def _basic(a, r: dict) -> list:
+    """Basic report: effective teaching time only, after the standard session review."""
+    s: list = _effective_time(a.time_analysis) if a.time_analysis else []
+    s += [Spacer(1, 6 * mm), _p(
+        f"Prepared {dt.date.today().isoformat()} by AI-assisted review. Model: {a.model}. This is not a forensic "
+        "certification: a person should confirm any flagged item. For trainer development only.", SMALL)]
+    return s
+
+
 def _additional(a, sess, rubric: Rubric, r: dict, tolerance_text: str) -> list:
     s: list = [PageBreak(), _p("Additional analysis", TITLE),
                _p("The sections below go beyond the standard session review: effective teaching time, mentees, "
@@ -190,22 +216,8 @@ def _additional(a, sess, rubric: Rubric, r: dict, tolerance_text: str) -> list:
         s.append(_p("Items for human review", H3))
         s += [Paragraph(escape(x), BULLET, bulletText="•") for x in a.review_reasons]
 
-    ta = a.time_analysis
-    if ta:
-        s.append(_p("Effective teaching time", H3))
-        eff, tot = ta["effective_seconds"] / 60, ta["total_seconds"] / 60
-        ok = ta["meets_threshold"]
-        verdict = (f"MEETS the {ta['threshold_minutes']:g} minute expectation" if ok
-                   else f"BELOW the {ta['threshold_minutes']:g} minute expectation")
-        s.append(Paragraph(escape(f"{eff:.0f} min effective teaching time out of a {tot:.0f} min recording: {verdict}."),
-                           ParagraphStyle("v", parent=BODY, textColor=colors.HexColor("#067647") if ok else RED)))
-        s.append(_p("Counts only real teaching and supervised participant exercises. Technical problems, "
-                    "trainer silence, pauses, breaks, absence and off-task time are all deducted.", SMALL))
-        s += [Spacer(1, 2 * mm), _timeline_strip(ta)]
-        legend = "   ".join(f'<font color="{STATE_COLORS[k]}">&#9632;</font> {escape(STATE_LABELS[k])} {v / 60:.0f} min'
-                            for k, v in ta["breakdown"].items() if v)
-        s.append(Paragraph(legend, SMALL))
-
+    if a.time_analysis:
+        s += _effective_time(a.time_analysis)
 
     s.append(_p(f"Mentees named in the session ({len(a.participants or [])})", H3))
     if a.participants:
@@ -278,5 +290,6 @@ def build_pdf(a, sess, rubric: Rubric, path: Path, review: dict, tolerance_text:
 
     doc = SimpleDocTemplate(str(path), pagesize=LETTER, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=18 * mm,
                             bottomMargin=17 * mm, title=review["title"], author="Trainer Assessment System")
-    story = _standard_review(review) + _additional(a, sess, rubric, review, tolerance_text)
+    extra = _additional(a, sess, rubric, review, tolerance_text) if a.scores else _basic(a, review)
+    story = _standard_review(review) + extra
     doc.build(story, canvasmaker=Canvas)

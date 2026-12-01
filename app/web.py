@@ -21,6 +21,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app import audit
 from app.batches import backfill, batch_count, open_batch, save_and_start_new
 from app.config import LANGUAGES, Settings
+from app.dedupe import pick_recordings
 from app.db import (
     Assessment,
     CoachingAction,
@@ -39,7 +40,7 @@ from app.invoices import TEMPLATE_CSV, InvoiceError, import_csv, link_matches, l
 from app.invoices import normalise_trainer_code as TRAINER_CODE
 from app.linkfetch import NO_ACCESS, GraphAccess, LinkError, open_item, open_link
 from app.logging_setup import setup_logging
-from app.pipeline import cancel_job, rebuild_report, retry_job, review_for
+from app.pipeline import cancel_job, rebuild_report, reassess, retry_job, review_for
 from app.recdate import IST
 from app.reports.excel import batch_path, regenerate_workbook
 from app.retention import delete_session
@@ -294,9 +295,12 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             return JSONResponse({"ok": False, "message": str(e)}, status_code=422)
         if found["kind"] == "file":
             return JSONResponse({"ok": True, "kind": "file"})
-        files = found["files"][:MAX_FOLDER_FILES]
+        unique, skipped = pick_recordings(found["files"])  # one recording per session; the rest can be queued by hand
+        files = unique[:MAX_FOLDER_FILES]
         audit.record(db, user, "folder_listed", "file", url[:100], {"videos": len(found["files"])}, ip(request))
-        return JSONResponse({"ok": True, "kind": "folder", "total": len(found["files"]), "capped": len(found["files"]) > len(files), "complete": found["complete"],
+        return JSONResponse({"ok": True, "kind": "folder", "total": len(unique), "capped": len(unique) > len(files),
+                             "skipped": [{"name": f["path"], "size": f["size"], "token": _sign(f["drive"], f["id"])}
+                                         for f in skipped], "complete": found["complete"],
                              "files": [{"name": f["path"], "size": f["size"], "token": _sign(f["drive"], f["id"])} for f in files]})
 
     @app.post("/api/upload-link")
@@ -444,6 +448,17 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             q = q.where(VideoSession.uploaded_by == user.id)
         n = sum(retry_job(db, s) for s in list(db.scalars(q)) if s.jobs and not s.video_deleted_at)
         audit.record(db, user, "retry_all", "session", "", {"queued": n}, ip(request))
+        return RedirectResponse("/sessions", status_code=303)
+
+    @app.post("/sessions/{sid}/rescan")
+    def rescan(sid: int, request: Request, csrf_token: str = Form("", alias="csrf"),
+               user: User = Depends(operator_up), db: Session = Depends(get_db)):
+        """Queue a fresh scan of a recording that is still stored. The earlier result is kept as history."""
+        check_csrf(request, csrf_token)
+        s = db.get(VideoSession, sid) or _404()
+        own_only(user, s)
+        if not s.video_deleted_at and reassess(db, s):
+            audit.record(db, user, "rescan", "session", s.video_id, ip=ip(request))
         return RedirectResponse("/sessions", status_code=303)
 
     @app.post("/sessions/{sid}/stop")

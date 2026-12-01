@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import audit
 from app.chunking import merge_extractions, part_note, slice_signals, split_video
+from app.basic import BAND as BASIC_BAND
+from app.basic import basic_payload
 from app.config import Settings
 from app.db import (
     Assessment,
@@ -36,7 +38,7 @@ from app.reports.pdf import build_pdf
 from app.review import build_review
 from app.rubric import Rubric
 from app.schema import normalize_payload, parse_timestamp, validate_payload
-from app.scoring import compute_scores
+from app.scoring import ScoreResult, compute_scores
 from app.signals import long_silences, measure_signals, signals_for_prompt
 from app.timeline import analyse, clean_participants, conduct_summary
 from app.validation import validate_video
@@ -218,7 +220,15 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
         # Stage 2 is text only: schema failures are retried here without re-reading the video.
         payload, notes, errors, retries = None, [], ["no attempt"], 0
         score_usage = TokenUsage()
-        for attempt in range(1, settings.max_validation_retries + 2):
+        if not settings.full_analysis:  # basic report: no second model call
+            try:
+                payload = basic_payload(parse_model_json(extract_text), v.duration_seconds)
+            except (ValueError, KeyError, TypeError):
+                payload = None
+            if payload is None:
+                log.info("job %s observations need tidying: using the scoring step once", job_id[:8])
+        scoring_needed = payload is None
+        for attempt in range(1, settings.max_validation_retries + 2) if scoring_needed else ():
             _check_stopped(db, job_id)
             score_prompt = build_score_prompt(ctx, rubric, settings, extract_text, feedback=None if attempt == 1 else errors)
             res = with_backoff(lambda prompt=score_prompt: engine.score(prompt, ctx), settings, sleep)
@@ -243,7 +253,8 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
             db.commit()
             if attempt <= settings.max_validation_retries:
                 sleep(settings.backoff_base_seconds * 2 ** (attempt - 1))
-        _add_usage(usage, "score", score_usage)
+        if scoring_needed:
+            _add_usage(usage, "score", score_usage)
         job.token_usage = usage
         job.cost_usd = estimate_cost_usd(usage, settings)
 
@@ -264,9 +275,17 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
         review = _review(sess, invoice, time_analysis.as_dict(), payload["integrity"], payload["clock_readings"],
                          signals, payload["observation_note"], settings,
                          mentor_ai=str(payload.get("mentor_name", "")), participants=participants)
-        result = compute_scores(payload, rubric, settings, validation_retries=retries, notes=notes,
-                                has_reference=has_ref,
-                                extra_reasons=time_analysis.review_reasons + conduct_reasons + review["flags"])
+        if settings.full_analysis:
+            result = compute_scores(payload, rubric, settings, validation_retries=retries, notes=notes,
+                                    has_reference=has_ref,
+                                    extra_reasons=time_analysis.review_reasons + conduct_reasons + review["flags"])
+        else:
+            payload.update(competencies=[], top_strengths=[], development_areas=[], coaching_plan=[],
+                           critical_flags=[], conduct_events=[])
+            conduct_sum, _ = conduct_summary([], settings)
+            reasons = time_analysis.review_reasons + review["flags"]
+            result = ScoreResult([], None, BASIC_BAND, 0.0, float(rubric.total_weight),
+                                 "Basic report: scores and coaching were not generated", bool(reasons), reasons)
         by_id = {c["criterion_id"]: c for c in payload["competencies"]}
         a = Assessment(
             job_id=job.id, session_id=sess.id, overall_score=result.overall_score, band=result.band,

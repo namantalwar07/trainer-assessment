@@ -14,6 +14,7 @@ services:
       - {key: PORT, value: "8000"}
       - {key: WORKER_CONCURRENCY, value: "1"}   # one video at a time: 512 MB cannot run two
       - {key: MOCK_GEMINI, value: "false"}
+      - {key: FULL_ANALYSIS, value: "false"}     # "true" brings back scores and coaching
       - {key: GEMINI_API_KEY, sync: false}      # paste in the Render dashboard, never in git
       - {key: MS_TENANT_ID, sync: false}        # optional: private OneDrive links (see README)
       - {key: MS_CLIENT_ID, sync: false}

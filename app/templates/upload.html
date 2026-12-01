@@ -90,6 +90,17 @@ $('golink').onclick=async()=>{
       if(!e.ok){cell.innerHTML=`<span class="bad">${esc(e.message||'Could not read the link')}</span>`;total++;continue}
       if(e.kind==='folder'){
         cell.innerHTML=`<span class="ok">Folder: ${e.files.length} video(s)</span>`+(e.capped?` <small>(only the first ${e.files.length} of ${e.total} are queued; add the link again later for the rest)</small>`:'');
+        if(e.skipped&&e.skipped.length){const d=document.createElement('details');
+          d.innerHTML=`<summary>Not queued: ${e.skipped.length} other recording(s) of the same session. Open to queue any by hand.</summary>`;
+          for(const f of e.skipped){const row=document.createElement('div');row.style.margin='4px 0';
+            row.innerHTML=`<small>${esc(f.name)} (${fmt(f.size)})</small> `;
+            const b=document.createElement('button');b.className='ghost sm';b.textContent='Queue';
+            const st=document.createElement('small');
+            b.onclick=async()=>{b.disabled=true;st.textContent=' Downloading and checking…';
+              try{const r=await post({item:f.token});st.innerHTML=r.j.ok?` <span class="ok">Queued as ${esc(r.j.video_id)}</span>`:` <span class="bad">${esc(r.j.message||'Failed')}</span>`;
+                if(r.j.ok)b.remove();else b.disabled=false}catch{st.innerHTML=' <span class="bad">Network problem. Try again.</span>';b.disabled=false}};
+            row.append(b,st);d.append(row)}
+          cell.append(d)}
         if(!e.files.length)cell.innerHTML+=' <span class="bad">No .mp4 or .mov files in this folder or its subfolders</span>';
         if(!e.complete)cell.innerHTML+=' <span class="bad">Some subfolders were too deep or too many to scan; paste their links separately.</span>';
         for(const f of e.files){ total++; const c=addRow('  '+f.name+' ('+fmt(f.size)+')'); c.textContent='Downloading and checking… this can take a few minutes for a large video';

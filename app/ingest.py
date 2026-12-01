@@ -61,6 +61,35 @@ def ingest_upload(db: Session, settings: Settings, storage, user: User, filename
         return IngestResult(filename, False, "Server error while saving this file. Please retry; if it persists contact an admin.")
 
 
+def _requeue_existing(db: Session, storage, user: User, existing: VideoSession, tmp, filename: str, ip: str,
+                      reject) -> IngestResult:
+    """The exact same file was submitted before. If its earlier scan has ended, queue a new scan of it."""
+    from app.pipeline import reassess  # local import: the pipeline imports this package's siblings
+
+    def refuse(msg: str) -> IngestResult:
+        tmp.unlink(missing_ok=True)
+        return reject(msg)
+
+    vid = existing.video_id
+    if existing.status in ("queued", "running"):
+        return refuse(f"Duplicate: {vid} is already queued or running. Stop it first if you want to start it again.")
+    if existing.status == "quarantined":
+        return refuse(f"Duplicate: {vid} was rejected by the file checks earlier, so the same file cannot be scanned.")
+    if user.role == "operator" and existing.uploaded_by != user.id:
+        return refuse("Duplicate upload: this exact file has already been submitted by another user")
+    if existing.video_deleted_at:  # the stored copy was removed after the last scan: keep the new copy instead
+        key = f"videos/{uuid.uuid4().hex}.{existing.storage_key.rsplit('.', 1)[-1]}"
+        storage.put(tmp, key)
+        existing.storage_key, existing.video_deleted_at = key, None
+    else:
+        tmp.unlink(missing_ok=True)
+    if not reassess(db, existing):
+        db.rollback()
+        return reject(f"Duplicate: {vid} is already queued or running.")
+    audit.record(db, user, "requeue", "session", vid, {"filename": filename}, ip)
+    return IngestResult(filename, True, f"This file was scanned before ({vid}). Queued for a new scan.", vid)
+
+
 def _ingest(db: Session, settings: Settings, storage, user: User, filename: str, fileobj: BinaryIO,
             language: str, city: str, ip: str, invoice_row: int | None,
             meta: tuple[str, str, str] = ("", "", "")) -> IngestResult:
@@ -111,9 +140,8 @@ def _ingest(db: Session, settings: Settings, storage, user: User, filename: str,
         raise
     digest = sha.hexdigest()
 
-    if db.scalar(select(VideoSession.id).where(VideoSession.sha256 == digest)):
-        tmp.unlink(missing_ok=True)
-        return reject("Duplicate upload: this exact file has already been submitted")
+    if existing := db.scalar(select(VideoSession).where(VideoSession.sha256 == digest)):
+        return _requeue_existing(db, storage, user, existing, tmp, filename, ip, reject)
 
     trainer = _get_or_create_trainer(db, parsed.trainer_code)
     if parsed.auto_session:  # no session number given: take the next free one for this trainer, module and date

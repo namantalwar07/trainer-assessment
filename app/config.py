@@ -40,6 +40,7 @@ def load_dotenv(path: Path, env: dict[str, str]) -> None:
 class Settings:
     # --- mode and secrets ---
     mock_gemini: bool = True
+    full_analysis: bool = True  # False: basic report (no scores or coaching, one model stage fewer)
     gemini_api_key: str | None = None
     model: str = ONLY_ALLOWED_MODEL
     session_secret: str = ""
@@ -126,6 +127,7 @@ class Settings:
         data_dir = Path(g("DATA_DIR", str(ROOT / "data"))).expanduser().resolve()
         s = cls(
             mock_gemini=mock,
+            full_analysis=_bool(g("FULL_ANALYSIS"), False),  # off unless switched on
             gemini_api_key=g("GEMINI_API_KEY") or None,
             model=g("GEMINI_MODEL", ONLY_ALLOWED_MODEL),
             session_secret=g("SESSION_SECRET", "") or ("" if not mock else secrets.token_urlsafe(32)),

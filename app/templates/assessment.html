@@ -4,14 +4,14 @@
 {% set pct = a.overall_score if a.overall_score is not none else 0 %}
 <p class="small" style="margin:0 0 8px"><a href="/sessions">← Sessions</a></p>
 <div class="card"><div class="row" style="gap:22px;align-items:center">
-<div class="ring" style="--p:{{ pct }};--ringc:{{ 'var(--ok)' if pct>=75 else ('var(--warn)' if pct>=40 else 'var(--bad)') }}"><div><div><b>{{ a.overall_score if a.overall_score is not none else '–' }}</b><br><span>out of 100</span></div></div></div>
+{% if a.scores %}<div class="ring" style="--p:{{ pct }};--ringc:{{ 'var(--ok)' if pct>=75 else ('var(--warn)' if pct>=40 else 'var(--bad)') }}"><div><div><b>{{ a.overall_score if a.overall_score is not none else '–' }}</b><br><span>out of 100</span></div></div></div>{% endif %}
 <div class="grow"><h1 style="margin-bottom:6px">{{ s.video_id }} · {{ s.trainer.trainer_code }}{% if s.trainer.name %} · {{ s.trainer.name }}{% endif %}</h1>
 <div class="row" style="gap:8px;margin-bottom:6px">{{ band(a.band) }}<span class="small">{{ a.coverage_text }}</span></div>
 <p class="small" style="margin:0">{{ s.module_code }} · {{ s.state }}{% if s.city %}, {{ s.city }}{% endif %} · {{ s.language }} · {{ s.session_date }} · {{ ((s.duration_seconds or 0)/60)|round|int }} min<br>{{ s.original_filename }}</p></div>
 <div class="row"><a class="btn" href="/assessments/{{ a.id }}/report.pdf">Download PDF</a>
 {% if not s.video_deleted_at %}<a class="btn ghost" href="/sessions/{{ s.id }}/video" target="_blank" rel="noopener">Watch video</a>{% endif %}</div></div>
 {% if a.human_review_required %}<div class="banner alert" style="margin:16px 0 0"><strong>Human review required</strong><ul style="margin:6px 0 0;padding-left:18px">{% for r in a.review_reasons %}<li>{{ r }}</li>{% endfor %}</ul></div>{% endif %}
-<p class="small" style="margin:14px 0 0">Ratings use a 1–5 scale, so the lowest possible rated score is 20/100. Model {{ a.model }} · prompt {{ a.prompt_version }} · rubric {{ a.rubric_version }} · path {{ a.api_path }}{% if job and job.cost_usd is not none %} · est. cost ₹{{ '%.2f'|format(job.cost_usd * settings.usd_inr) }}{% endif %}. For trainer development only.</p>
+<p class="small" style="margin:14px 0 0">{% if a.scores %}Ratings use a 1–5 scale, so the lowest possible rated score is 20/100. {% endif %}Model {{ a.model }} · prompt {{ a.prompt_version }} · rubric {{ a.rubric_version }} · path {{ a.api_path }}{% if job and job.cost_usd is not none %} · est. cost ₹{{ '%.2f'|format(job.cost_usd * settings.usd_inr) }}{% endif %}. For trainer development only.</p>
 </div>
 
 
@@ -57,11 +57,12 @@
 {% if a.participants %}<div class="row" style="gap:6px">{% for p in a.participants %}<span class="pill" title="{{ p.source|replace('_',' ') }} at {{ p.first_seen }}, spelling confidence {{ p.confidence }}">{{ p.name }}</span>{% endfor %}</div>
 <p class="small" style="margin-top:10px">Transcribed by AI from speech and on-screen text; verify spelling against the attendance sheet. Hover a name for the source.</p>
 {% else %}<p class="mute">No mentee names were spoken or shown.</p>{% endif %}</div>
-<div class="card"><h2>Trainer conduct observations</h2>
+{% if a.scores %}<div class="card"><h2>Trainer conduct observations</h2>
 {% if a.conduct_events %}<table><tbody>{% for e in a.conduct_events %}<tr><td><code>{{ e.timestamp }}</code></td><td><b>{{ CONDUCT_LABELS.get(e.type, e.type) }}</b> · {{ e.duration_seconds }} s<br><small>{{ e.note }}</small></td></tr>{% endfor %}</tbody></table>
 <p class="small" style="margin-top:8px">Observable behaviour only, possibly with valid reasons. For human verification; does not change the score.</p>
-{% else %}<p class="mute">No conduct concerns observed (phone use, leaving the session area, unrelated conversation, inattention).</p>{% endif %}</div></div>
+{% else %}<p class="mute">No conduct concerns observed (phone use, leaving the session area, unrelated conversation, inattention).</p>{% endif %}</div>{% endif %}</div>
 
+{% if a.scores %}
 <div class="card"><h2>Competency scorecard</h2><div class="tbl-wrap"><table>
 <thead><tr><th>Competency</th><th>Weight</th><th style="min-width:150px">Rating</th><th>Points</th><th>Confidence</th></tr></thead><tbody>
 {% for c in a.scores %}<tr><td><b>{{ c.criterion_id }}</b> {{ c.name }}</td>
@@ -100,5 +101,6 @@
 {% if reviews %}<h3 style="margin-top:18px">Previous reviews</h3><div class="tbl-wrap"><table><thead><tr><th>When</th><th>Reviewer</th><th>Decision</th><th>Human score</th><th>Notes</th></tr></thead><tbody>
 {% for r in reviews %}<tr><td>{{ r.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ r.reviewer.email }}</td><td>{{ r.decision }}</td><td>{{ r.human_overall if r.human_overall is not none else '' }}</td><td>{{ r.notes }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 </div>
+{% endif %}
 {% endif %}
 {% endblock %}
