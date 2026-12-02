@@ -5,7 +5,7 @@
 <p class="small" style="margin:0 0 8px"><a href="/sessions">← Sessions</a></p>
 <div class="card"><div class="row" style="gap:22px;align-items:center">
 {% if a.scores %}<div class="ring" style="--p:{{ pct }};--ringc:{{ 'var(--ok)' if pct>=75 else ('var(--warn)' if pct>=40 else 'var(--bad)') }}"><div><div><b>{{ a.overall_score if a.overall_score is not none else '–' }}</b><br><span>out of 100</span></div></div></div>{% endif %}
-<div class="grow"><h1 style="margin-bottom:6px">{{ s.video_id }} · {{ s.trainer.trainer_code }}{% if s.trainer.name %} · {{ s.trainer.name }}{% endif %}</h1>
+<div class="grow"><h1 style="margin-bottom:6px">{% if a.mentor_name %}{{ a.mentor_name }}{% else %}{{ s.trainer.trainer_code }}{% if s.trainer.name %} · {{ s.trainer.name }}{% endif %}{% endif %}{% if a.participants %} · {{ a.participants|map(attribute='name')|join(', ') }}{% endif %} <small class="mute">{{ s.video_id }}</small></h1>
 <div class="row" style="gap:8px;margin-bottom:6px">{{ band(a.band) }}<span class="small">{{ a.coverage_text }}</span></div>
 <p class="small" style="margin:0">{{ s.module_code }} · {{ s.state }}{% if s.city %}, {{ s.city }}{% endif %} · {{ s.language }} · {{ s.session_date }} · {{ ((s.duration_seconds or 0)/60)|round|int }} min<br>{{ s.original_filename }}</p></div>
 <div class="row"><a class="btn" href="/assessments/{{ a.id }}/report.pdf">Download PDF</a>

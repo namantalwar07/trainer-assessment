@@ -131,10 +131,63 @@ def test_retried_job_reuses_parts_already_analysed(tmp_path, settings):
     with app.state.sm() as db:
         job = db.scalar(select(ProcessingJob))
         assert job.status == "failed" and "No route" in job.error
-        assert len(db.scalars(select(ModelOutputRaw).where(ModelOutputRaw.stage == "extract")).all()) == 2
+        saved = len(db.scalars(select(ModelOutputRaw).where(ModelOutputRaw.stage == "extract")).all())
+        assert saved == calls["n"] - 1 >= 2  # parts run together: every part except the failed one was paid for and kept
         assert retry_job(db, job.session)
     pool.engine.extract = real
     calls["n"] = 0
     pool.run_until_empty()
+    with app.state.sm() as db:
+        assert db.scalar(select(ProcessingJob)).status == "completed" and db.scalar(select(Assessment))
+
+
+def test_parts_of_a_long_recording_are_analysed_at_the_same_time(tmp_path, settings):
+    """With three parts and a slow engine, the total wait is about one part, not three."""
+    import threading
+    import time
+
+    from app.gemini.mock import MockEngine
+
+    seen = {"now": 0, "peak": 0}
+    lock = threading.Lock()
+
+    class Slow(MockEngine):
+        def extract(self, handle, prompt, ctx):
+            with lock:
+                seen["now"] += 1
+                seen["peak"] = max(seen["peak"], seen["now"])
+            time.sleep(0.4)
+            with lock:
+                seen["now"] -= 1
+            return super().extract(handle, prompt, ctx)
+
+    from dataclasses import replace
+
+    from sqlalchemy import select
+
+    from app.db import Assessment, ProcessingJob
+    from app.pipeline import run_job
+    from app.rubric import load_rubric
+    from app.storage import make_storage
+    from app.worker import claim_next
+    from tests.test_app_flow import GOOD, create_app, csrf_of, login  # noqa: F401
+    from app.db import Module, User
+    from app.security import hash_password
+    st = replace(settings, embedded_worker=False, chunk_minutes=0.1, parallel_parts=3)
+    app = create_app(st)
+    with app.state.sm() as db:
+        db.add(User(email="operator@t.test", role="operator", password_hash=hash_password("Correct-Horse-9")))
+        db.add(Module(code="BUSINESSFUNDAMENTALS", name="BF", learning_outcomes="x", reference_content="ref"))
+        db.commit()
+    clip = tmp_path / "c.mp4"
+    _clip(clip, 20)
+    op = login(app, "operator")
+    op.post("/upload", data={"language": "Hindi", "csrf": csrf_of(op, "/upload")},
+            files={"files": (GOOD, clip.read_bytes(), "video/mp4")})
+    t0 = time.time()
+    run_job(claim_next(app.state.sm), sm=app.state.sm, settings=st, storage=make_storage(st), engine=Slow(st),
+            rubric=load_rubric(), sleep=lambda s: None)
+    assert seen["peak"] == 3  # three parts were being analysed together
+    assert time.time() - t0 < 4 * 0.4 + 6  # not four parts one after another plus the rest
     with app.state.sm() as db:
         assert db.scalar(select(ProcessingJob)).status == "completed" and db.scalar(select(Assessment))

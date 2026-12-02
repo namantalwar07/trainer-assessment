@@ -103,7 +103,7 @@ class LiveEngine(AssessmentEngine):
             while state_name(f.state) == "PROCESSING":
                 if time.time() > deadline:
                     raise TransientError("Files API processing timed out")
-                time.sleep(10)
+                time.sleep(3)
                 f = self.client.files.get(name=f.name)
         except TransientError:
             raise

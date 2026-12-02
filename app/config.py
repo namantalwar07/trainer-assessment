@@ -61,7 +61,7 @@ class Settings:
     min_free_disk_gb: float = 1.5
     # --- provider path ---
     corpus_api_path: str = "interactions"  # "batch" stays disabled until the spike passes
-    poll_interval_seconds: float = 15.0
+    poll_interval_seconds: float = 5.0
     interaction_timeout_seconds: float = 3600.0
     extraction_fallback: bool = True  # fall back to generate_content if Interactions fails
     video_resolution: str = ""  # "", low, medium, high (empty = API default)
@@ -89,6 +89,7 @@ class Settings:
     gap_tolerance_seconds: int = 120  # pauses up to this long are forgiven (counted as effective)
     gap_flag_seconds: int = 150  # pauses of at least this long are flagged (2.5 min)
     count_participant_activity_as_effective: bool = True  # trainer present while participants do an exercise
+    parallel_parts: int = 3  # parts of a long recording analysed at the same time
     chunk_minutes: float = 65.0  # recordings longer than ~1.15x this are watched in parts (0 = never split)
     silent_flag_seconds: int = 60  # trainer saying nothing for this long is listed for review
     technical_review_minutes: float = 10.0  # review if this much of the recording is a technical problem
@@ -145,7 +146,7 @@ class Settings:
             delete_video_after_assessment=_bool(g("DELETE_VIDEO_AFTER_ASSESSMENT"), False),
             min_free_disk_gb=float(g("MIN_FREE_DISK_GB", "1.5")),
             corpus_api_path=g("CORPUS_API_PATH", "interactions"),
-            poll_interval_seconds=float(g("POLL_INTERVAL_SECONDS", "15")),
+            poll_interval_seconds=float(g("POLL_INTERVAL_SECONDS", "5")),
             interaction_timeout_seconds=float(g("INTERACTION_TIMEOUT_SECONDS", "3600")),
             extraction_fallback=_bool(g("EXTRACTION_FALLBACK"), True),
             video_resolution=g("VIDEO_RESOLUTION", ""),
@@ -169,6 +170,7 @@ class Settings:
             gap_tolerance_seconds=int(g("GAP_TOLERANCE_SECONDS", "120")),
             gap_flag_seconds=int(g("GAP_FLAG_SECONDS", "150")),
             count_participant_activity_as_effective=_bool(g("COUNT_PARTICIPANT_ACTIVITY_AS_EFFECTIVE"), True),
+            parallel_parts=int(g("PARALLEL_PARTS", "3")),
             chunk_minutes=float(g("CHUNK_MINUTES", "65")),
             silent_flag_seconds=int(g("TRAINER_SILENT_FLAG_SECONDS", "60")),
             technical_review_minutes=float(g("TECHNICAL_REVIEW_MINUTES", "10")),

@@ -43,6 +43,9 @@ def test_basic_report_skips_scoring_and_still_gives_pdf_page_and_excel(app, sett
         assert a.mentor_name == "Asha" and a.participants[0]["name"] == "Ravi" and a.time_analysis
         assert [m.stage for m in db.scalars(select(ModelOutputRaw))] == ["extract"]
         aid = a.id
+    sessions = op.get("/sessions").text  # mentee and mentor names replace the codes once the scan is done
+    assert "<b title=\"Ravi\">Ravi</b>" in sessions and "<b>Asha</b>" in sessions and 'data-text="vid-0001' in sessions
+    assert "ravi" in sessions.lower().split('data-text="')[1].split('"')[0]
     page = op.get(f"/assessments/{aid}")
     assert page.status_code == 200 and "Competency scorecard" not in page.text and "Human review</h2>" not in page.text
     pdf = op.get(f"/assessments/{aid}/report.pdf")

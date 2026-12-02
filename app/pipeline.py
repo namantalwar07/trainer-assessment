@@ -8,6 +8,7 @@ import re
 import shutil
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sqlalchemy import select, update
@@ -179,40 +180,63 @@ def run_job(job_id: str, *, sm: sessionmaker, settings: Settings, storage, engin
                 chunks = split_video(Path(local_path), parts_dir, v.duration_seconds, settings.chunk_minutes * 60)
                 if len(chunks) > 1:
                     log.info("job %s long recording: watching in %d parts", job.id[:8], len(chunks))
-                part_texts: list[tuple[str, float]] = []
-                extract_path = engine.api_path
+                results: dict[int, tuple[str, float, TokenUsage, str]] = {}  # part number -> text, offset, usage, path
+                todo = []
                 for i, ch in enumerate(chunks, 1):
                     done = db.scalar(select(ModelOutputRaw).where(
                         ModelOutputRaw.job_id == job.id, ModelOutputRaw.stage == "extract",
                         ModelOutputRaw.attempt == i))
                     if done:  # a retried job keeps the parts it already paid for
                         log.info("job %s part %d/%d already analysed: reusing it", job.id[:8], i, len(chunks))
-                        part_texts.append((done.text, ch.offset))
                         tu = done.token_usage or {}
-                        _add_usage(usage, "extract", TokenUsage(tu.get("input", 0), tu.get("output", 0),
-                                                                tu.get("thinking", 0)))
-                        continue
-                    _check_stopped(db, job_id)
+                        results[i] = (done.text, ch.offset, TokenUsage(tu.get("input", 0), tu.get("output", 0),
+                                                                       tu.get("thinking", 0)), "")
+                    else:
+                        todo.append((i, ch))
+                _check_stopped(db, job_id)
+                uploaded: list = []  # Files API handles, recorded here so every one is released afterwards
+
+                def analyse_part(i: int, ch):  # runs in a worker thread: no database access
                     pctx = dict(ctx, should_stop=lambda: _is_stopped(sm, job_id))
                     if len(chunks) > 1:
                         end = ch.offset + ch.duration
                         pctx.update(duration_seconds=ch.duration, part_note=part_note(i, len(chunks), ch.offset, end),
                                     signals_text=signals_for_prompt(slice_signals(signals, ch.offset, end)))
                     h = with_backoff(lambda path=ch.path: engine.prepare_video(path, mime), settings, sleep)
-                    up = UploadedFile(job_id=job.id, files_api_name=h.name, uri=h.uri, state=h.state)
-                    db.add(up)
-                    handles.append((h, up))
-                    db.commit()
-                    _check_stopped(db, job_id)
-                    ex_i = with_backoff(lambda hh=h, pc=pctx: engine.extract(hh, build_extract_prompt(pc), pc),
+                    uploaded.append(h)
+                    if _is_stopped(sm, job_id):
+                        raise Stopped
+                    return with_backoff(lambda hh=h, pc=pctx: engine.extract(hh, build_extract_prompt(pc), pc),
                                         settings, sleep)
-                    extract_path = ex_i.api_path or engine.api_path
-                    _add_usage(usage, "extract", ex_i.usage)
-                    db.add(ModelOutputRaw(job_id=job.id, stage="extract", attempt=i, text=ex_i.text,
-                                          token_usage=ex_i.usage.as_dict()))
-                    job.api_path = extract_path
-                    db.commit()
-                    part_texts.append((ex_i.text, ch.offset))
+
+                failures: list[BaseException] = []
+                if todo:
+                    if len(todo) > 1:
+                        log.info("job %s analysing %d parts at the same time", job.id[:8], len(todo))
+                    with ThreadPoolExecutor(max_workers=max(1, min(len(todo), settings.parallel_parts))) as pool:
+                        futures = {i: (ch, pool.submit(analyse_part, i, ch)) for i, ch in todo}
+                    for i, (ch, fut) in futures.items():  # the pool has finished: collect every outcome
+                        try:
+                            ex_i = fut.result()
+                        except BaseException as e:  # noqa: BLE001 - keep the parts that did succeed, then re-raise
+                            failures.append(e)
+                            continue
+                        results[i] = (ex_i.text, ch.offset, ex_i.usage, ex_i.api_path or engine.api_path)
+                        db.add(ModelOutputRaw(job_id=job.id, stage="extract", attempt=i, text=ex_i.text,
+                                              token_usage=ex_i.usage.as_dict()))
+                    for h in uploaded:
+                        up = UploadedFile(job_id=job.id, files_api_name=h.name, uri=h.uri, state=h.state)
+                        db.add(up)
+                        handles.append((h, up))
+                    db.commit()  # paid-for parts are saved even when another part failed
+                    if failures:
+                        raise next((e for e in failures if isinstance(e, Stopped)), failures[0])
+                part_texts = [(results[i][0], results[i][1]) for i in sorted(results)]
+                for i in sorted(results):
+                    _add_usage(usage, "extract", results[i][2])
+                extract_path = next((results[i][3] for i in sorted(results, reverse=True) if results[i][3]), engine.api_path)
+                job.api_path = extract_path
+                db.commit()
             finally:
                 shutil.rmtree(parts_dir, ignore_errors=True)
             extract_text = part_texts[0][0] if len(part_texts) == 1 else merge_extractions(part_texts)
